@@ -9,18 +9,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
-    permissions:
-      contents: read
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
 
     steps:
-      - name: 1. Install Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: 2. Install Emulator & System Image
+      - name: 1. Configure Android SDK
+        shell: bash
         run: |
-          yes | sdkmanager --licenses
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)
+          TOOLS_DIR=$(dirname "$SDKMANAGER")
 
-          sdkmanager --install \
+          echo "$TOOLS_DIR" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+      - name: 2. Accept Licenses & Install Packages
+        shell: bash
+        run: |
+          yes | "$SDKMANAGER" --licenses
+
+          "$SDKMANAGER" --install \
             "platform-tools" \
             "emulator" \
             "platforms;android-35" \
@@ -29,6 +39,7 @@ jobs:
       - name: 3. Create Android Virtual Device
         run: |
           echo "no" | avdmanager create avd \
+            --force \
             -n CloudAndroid \
             -k "system-images;android-35;google_apis;x86_64" \
             --device "pixel_2"
@@ -54,27 +65,32 @@ jobs:
             -wipe-data \
             > /tmp/emulator.log 2>&1 &
 
-          echo "Waiting for Android..."
+          echo "Waiting for Android boot..."
 
           adb -s emulator-5554 wait-for-device
+
+          BOOTED=0
 
           for i in {1..120}; do
             BOOT=$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')
 
             if [ "$BOOT" = "1" ]; then
+              BOOTED=1
               break
             fi
 
             sleep 5
           done
 
-          if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" != "1" ]; then
+          if [ "$BOOTED" -ne 1 ]; then
             echo "Android boot failed!"
             cat /tmp/emulator.log
             exit 1
           fi
 
-          echo "ANDROID BOOTED SUCCESSFULLY!"
+          echo "ANDROID IS READY!"
+
+          adb -s emulator-5554 shell getprop ro.build.version.release
 
       - name: 6. Connect Tailscale
         uses: tailscale/github-action@v3
@@ -86,28 +102,25 @@ jobs:
         run: |
           TS_IP=$(tailscale ip -4)
 
-          echo ""
-          echo "=========================================="
-          echo "       ANDROID CLOUD VPS IS READY"
-          echo "=========================================="
-          echo "Android Version: 15"
-          echo "API Level: 35"
+          echo "======================================"
+          echo "ANDROID CLOUD VPS READY"
+          echo "======================================"
+          echo "Android: 15"
+          echo "API: 35"
           echo "Tailscale IP: $TS_IP"
-          echo "ADB Server Port: 5037"
-          echo "Emulator Port: 5554"
-          echo "=========================================="
-          echo ""
-          echo "Connect from Windows using:"
-          echo "adb -H $TS_IP -P 5037 devices"
-          echo "=========================================="
+          echo "ADB Port: 5037"
+          echo "======================================"
 
-      - name: 8. Keep Android VPS Alive
+          echo "ADB command:"
+          echo "adb -H $TS_IP -P 5037 devices"
+
+      - name: 8. Keep Server Alive
         run: |
           for i in {1..21000}; do
             sleep 1
 
             if ! adb -s emulator-5554 get-state >/dev/null 2>&1; then
-              echo "WARNING: Emulator disconnected!"
+              echo "Emulator disconnected!"
               exit 1
             fi
 
